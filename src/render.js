@@ -6,6 +6,89 @@ function escapeHtml(s) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+// ===== SEO 메타(제목·설명·og) =====
+// 네이버 서치어드바이저 지적: "여러 페이지에 동일한 meta description".
+// 원인 — render()의 철거 분기가 템플릿만 치환하고 바로 return 해서, 아래쪽
+//        제목/설명 덮어쓰기 코드에 도달하지 못했다. 그래서 template-demolition.js 의
+//        하드코딩 description({{REGION}} 없음)이 그대로 나가 철거 125개 + 정적
+//        /demolition 까지 126개 페이지가 글자 하나까지 같은 설명문이었다.
+// 대책 — 지역 데이터(시·군·구, 주력 업종)를 섞어 지역마다 "실질적으로 다른" 문장을 만든다.
+//        같은 지역은 항상 같은 문장(슬러그 시드로 고정), 지역끼리는 서로 다른 문장.
+//        og:title / og:description 도 최종 제목·설명을 그대로 따라가게 해 중복을 없앤다.
+
+function metaSeed(s) {
+  let h = 2166136261;
+  const str = String(s || "");
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  // 하위 비트 쏠림 방지 (문장 변형이 고르게 퍼지도록)
+  h ^= h >>> 13;
+  h = Math.imul(h, 2246822519) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+// 지역 주력 업종을 "음식점·카페" 형태로 n개 뽑는다 (지역마다 시작 위치가 달라짐)
+function regionBiz(region, n, offset) {
+  const list = (Array.isArray(region.emphasis) ? region.emphasis : [])
+    .map((x) => String(x).replace(/\s*·\s*/g, "·").trim())
+    .filter(Boolean);
+  if (!list.length) return "음식점·카페";
+  const out = [];
+  for (let i = 0; i < n && i < list.length; i++) out.push(list[(offset + i) % list.length]);
+  return out.join("·");
+}
+
+// "서울 강남구" → "강남구". 지역명과 겹치면("순천" ↔ "순천시") 빈 문자열을 돌려준다.
+function regionGu(region, regionName) {
+  const parts = String(region.sido || "").trim().split(/\s+/).filter(Boolean);
+  const gu = parts.length > 1 ? parts.slice(1).join(" ") : "";
+  if (!gu) return "";
+  const a = gu.replace(/[시군구]$/, "");
+  const b = String(regionName).replace(/[시군구]$/, "");
+  if (!a || !b) return "";
+  if (a === b || a.indexOf(b) === 0 || b.indexOf(a) === 0) return ""; // 순천 ↔ 순천시
+  return gu;
+}
+
+// 철거 키워드 전용 설명문 풀 (지역마다 문장 구조 + 언급 업종이 달라진다)
+const DEMO_DESC_POOL = [
+  (R, GU, B2, B1) =>
+    R + " 상가·점포 철거와 원상복구. " + B2 + " 등 " + R + " 상권에 맞춰 인테리어 철거부터 간판·전기 철거, 폐기물 처리까지. 무료 현장견적 010-4668-4942.",
+  (R, GU, B2, B1) =>
+    R + (GU ? "(" + GU + ")" : "") + " 매장 철거·원상복구 전문. " + B1 + " 등 업종과 평형에 맞춘 견적을 현장에서 바로 산출합니다. 폐업 점포 정리·폐기물 처리 포함. 상담 010-4668-4942.",
+  (R, GU, B2, B1) =>
+    R + "에서 점포 철거·원상복구가 필요하다면. " + B2 + " 인테리어 철거, 간판·전기 철거, 임대인 요구 원상복구까지 한 번에. 100% 무료 방문견적 010-4668-4942.",
+  (R, GU, B2, B1) =>
+    (GU ? GU + " " : "") + R + " 철거·원상복구 무료 견적. " + B1 + " 등 폐업 정리부터 원상복구·폐기물 처리까지 한 업체에서. 현장 확인 후 정확한 금액 안내. 010-4668-4942.",
+];
+
+function buildMetaDesc(regionName, region, keywordName, kw) {
+  if (keywordName !== "철거") {
+    // 카드단말기·포스기는 KEYWORDS의 설명문이 이미 지역별로 들어간다(기존 동작 유지)
+    return String(kw.description || "").split("{{REGION}}").join(regionName);
+  }
+  const seed = metaSeed(region.slug || regionName);
+  const GU = regionGu(region, regionName);
+  const B2 = regionBiz(region, 2, seed % 3);
+  const B1 = regionBiz(region, 1, (seed + 1) % 3);
+  return DEMO_DESC_POOL[seed % DEMO_DESC_POOL.length](regionName, GU, B2, B1);
+}
+
+// 제목·설명·og 를 한 번에 적용. og 는 최종 제목/설명을 그대로 따라간다.
+function applySeoMeta(html, title, desc) {
+  const q = (v) => escapeHtml(String(v)).replace(/"/g, "&quot;");
+  const t = q(title);
+  const d = q(desc);
+  html = html.replace(/<title>[\s\S]*?<\/title>/, () => "<title>" + t + "</title>");
+  html = html.replace(/<meta name="description"[^>]*>/, () => '<meta name="description" content="' + d + '">');
+  html = html.replace(/<meta property="og:title"[^>]*>/, () => '<meta property="og:title" content="' + t + '">');
+  html = html.replace(/<meta property="og:description"[^>]*>/, () => '<meta property="og:description" content="' + d + '">');
+  return html;
+}
+
 function render(regionName, keywordName) {
   const region = REGIONS[regionName];
   const kw = KEYWORDS[keywordName];
@@ -20,6 +103,10 @@ function render(regionName, keywordName) {
     let dhtml = TEMPLATE_DEMOLITION
       .split("{{DEMO_LEAD}}").join(lead)
       .split("{{REGION}}").join(regionName);
+    // 제목은 기존 그대로 유지(이미 지역별로 고유하고 색인돼 있어 건드리지 않는다).
+    // 설명·og 만 지역별 고유 문구로 교체한다.
+    const dTitle = (dhtml.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || "";
+    dhtml = applySeoMeta(dhtml, dTitle, buildMetaDesc(regionName, region, keywordName, kw));
     return dhtml;
   }
 
@@ -217,14 +304,13 @@ function render(regionName, keywordName) {
     "{{CROSS_SELL}}": crossSellHtml,
   };
 
-  // 제목/설명은 키워드 데이터 우선 적용
-  html = html.replace(
-    /<title>[\s\S]*?<\/title>/,
-    `<title>${kw.title.replace(/{{REGION}}/g, regionName)}</title>`
-  );
-  html = html.replace(
-    /<meta name="description"[^>]*>/,
-    `<meta name="description" content="${kw.description.replace(/{{REGION}}/g, regionName)}">`
+  // 제목/설명은 키워드 데이터 우선 적용 (og:title·og:description 도 함께 맞춘다).
+  // 이전에는 og 가 템플릿 하드코딩이라 같은 지역의 카드단말기↔포스기 페이지가
+  // 똑같은 og 를 갖고 있었다(72쌍 중복).
+  html = applySeoMeta(
+    html,
+    String(kw.title || "").split("{{REGION}}").join(regionName),
+    buildMetaDesc(regionName, region, keywordName, kw)
   );
 
   // 지역 페이지에서는 REVIEWS 섹션 제거 (지역마다 동일 이미지 = 중복 콘텐츠)
