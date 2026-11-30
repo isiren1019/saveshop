@@ -5700,6 +5700,9 @@ function applySeoMeta(html, title, desc) {
   html = html.replace(/<meta name="description"[^>]*>/, () => '<meta name="description" content="' + d + '">');
   html = html.replace(/<meta property="og:title"[^>]*>/, () => '<meta property="og:title" content="' + t + '">');
   html = html.replace(/<meta property="og:description"[^>]*>/, () => '<meta property="og:description" content="' + d + '">');
+  // twitter 카드도 동일하게. (og 만 맞추고 twitter 를 빠뜨리면 같은 중복이 남는다)
+  html = html.replace(/<meta name="twitter:title"[^>]*>/, () => '<meta name="twitter:title" content="' + t + '">');
+  html = html.replace(/<meta name="twitter:description"[^>]*>/, () => '<meta name="twitter:description" content="' + d + '">');
   return html;
 }
 
